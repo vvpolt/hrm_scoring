@@ -1,0 +1,424 @@
+import { useState, useMemo, useCallback } from "react";
+import * as XLSX from "xlsx";
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
+  ResponsiveContainer, ReferenceLine
+} from "recharts";
+
+const C_DJ  = "#7F77DD";
+const C_DF  = "#1D9E75";
+const C_DJ2 = "#534AB7";
+const C_DF2 = "#0F6E56";
+
+const SECTIONS = [
+  "Strategy","Recruitment","Promotion","Compensation",
+  "Performance Evaluation","Dismissal","Training","Information Systems"
+];
+const SEC_LABEL = {
+  "Performance Evaluation": "Perf. Eval.",
+  "Information Systems":    "Info Systems",
+};
+const sl = s => SEC_LABEL[s] || s;
+const num = v => v != null ? Math.round(v * 1000) / 10 : null;
+
+function parseFile(file, cb) {
+  const r = new FileReader();
+  r.onload = e => {
+    try {
+      const wb = XLSX.read(new Uint8Array(e.target.result), { type: "array" });
+      const ps = name => {
+        const s = wb.Sheets[name];
+        if (!s) return [];
+        return XLSX.utils.sheet_to_json(s, { header: 1, defval: null })
+          .slice(2)
+          .filter(r => r?.[0] && r?.[1] && r?.[2])
+          .map(r => ({
+            country:   String(r[0]).trim(),
+            dimension: String(r[1]).trim(),
+            section:   String(r[2]).trim(),
+            pct_score: typeof r[8] === "number" ? r[8] : parseFloat(r[8] ?? 0) || 0,
+          }));
+      };
+      cb({ name: file.name, djdf: ps("DJ-DF Summary"), linked: ps("DJ-DF Linked") });
+    } catch(err) { console.error(err); }
+  };
+  r.readAsArrayBuffer(file);
+}
+
+function UploadZone({ hint, file, onFile, accent }) {
+  const handle = useCallback(e => {
+    e.preventDefault();
+    const f = e.dataTransfer?.files?.[0] || e.target?.files?.[0];
+    if (f) parseFile(f, onFile);
+  }, [onFile]);
+  const ok = !!file;
+  return (
+    <label onDrop={handle} onDragOver={e => e.preventDefault()} style={{
+      flex:1, display:"flex", flexDirection:"column", alignItems:"center",
+      justifyContent:"center", gap:"6px", padding:"16px 12px",
+      border:`1.5px dashed ${ok ? accent : "var(--color-border-secondary)"}`,
+      borderRadius:"var(--border-radius-lg)", cursor:"pointer",
+      background: ok ? "var(--color-background-secondary)" : "transparent",
+      minHeight:"72px",
+    }}>
+      <input type="file" accept=".xlsx,.xls" onChange={handle} style={{display:"none"}} />
+      <i className={`ti ti-${ok ? "file-check" : "upload"}`}
+        style={{fontSize:"18px", color: ok ? accent : "var(--color-text-secondary)"}}
+        aria-hidden="true" />
+      <span style={{fontSize:"12px", fontWeight: ok ? 500 : 400, textAlign:"center",
+        color: ok ? "var(--color-text-primary)" : "var(--color-text-secondary)"}}>
+        {ok ? file.name : hint}
+      </span>
+      {ok && <span style={{fontSize:"11px", color:"var(--color-text-tertiary)"}}>
+        {file.djdf.length} rows · click to replace
+      </span>}
+    </label>
+  );
+}
+
+function TTip({ active, payload, label: lbl, delta }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div style={{background:"var(--color-background-primary)",
+      border:"0.5px solid var(--color-border-secondary)",
+      borderRadius:"var(--border-radius-md)", padding:"9px 13px"}}>
+      <p style={{margin:"0 0 5px", fontSize:"12px", fontWeight:500,
+        color:"var(--color-text-primary)"}}>{lbl}</p>
+      {payload.map((p, i) => p.value != null && (
+        <p key={i} style={{margin:"2px 0", fontSize:"12px", color:p.fill}}>
+          {p.name}: {delta
+            ? `${p.value > 0 ? "+" : ""}${p.value.toFixed(1)} pp`
+            : `${p.value.toFixed(1)}%`}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function Chip({ color, children }) {
+  return (
+    <span style={{display:"inline-flex", alignItems:"center", gap:"5px",
+      fontSize:"12px", color:"var(--color-text-secondary)"}}>
+      <span style={{width:"9px", height:"9px", borderRadius:"2px",
+        background:color, flexShrink:0}} />
+      {children}
+    </span>
+  );
+}
+
+function StatCard({ label, value, color }) {
+  return (
+    <div style={{background:"var(--color-background-secondary)",
+      borderRadius:"var(--border-radius-md)", padding:"10px 14px", flex:1, minWidth:"90px"}}>
+      <p style={{margin:0, fontSize:"11px", color:"var(--color-text-secondary)"}}>{label}</p>
+      <p style={{margin:"3px 0 0", fontSize:"19px", fontWeight:500,
+        color: color || "var(--color-text-primary)"}}>{value}</p>
+    </div>
+  );
+}
+
+export default function App() {
+  const [f1, setF1]         = useState(null);
+  const [f2, setF2]         = useState(null);
+  const [view, setView]     = useState("overview");
+  const [ctry, setCtry]     = useState(null);
+  const [linked, setLinked] = useState(false);
+
+  const onF1 = useCallback(d => {
+    setF1(d);
+    setCtry(c => {
+      if (c) return c;
+      const cs = [...new Set(d.djdf.filter(r => r.section === "TOTAL").map(r => r.country))].sort();
+      return cs[0] || null;
+    });
+  }, []);
+  const onF2 = useCallback(d => setF2(d), []);
+
+  const countries = useMemo(() => {
+    if (!f1) return [];
+    return [...new Set(f1.djdf.filter(r => r.section === "TOTAL").map(r => r.country))].sort();
+  }, [f1]);
+
+  const src1 = linked ? f1?.linked : f1?.djdf;
+  const src2 = linked ? f2?.linked : f2?.djdf;
+
+  const find = (src, c, dim, sec) =>
+    src?.find(r => r.country === c && r.dimension === dim && r.section === sec);
+
+  const overviewData = useMemo(() => {
+    if (!src1) return [];
+    return countries.map(c => ({
+      country: c,
+      DJ: num(find(src1, c, "De Jure",  "TOTAL")?.pct_score),
+      DF: num(find(src1, c, "De Facto", "TOTAL")?.pct_score),
+    }));
+  }, [src1, countries]);
+
+  const sectionData = useMemo(() => {
+    if (!src1 || !ctry) return [];
+    return SECTIONS.map(s => ({
+      section: sl(s),
+      DJ: num(find(src1, ctry, "De Jure",  s)?.pct_score),
+      DF: num(find(src1, ctry, "De Facto", s)?.pct_score),
+    }));
+  }, [src1, ctry]);
+
+  const compareData = useMemo(() => {
+    if (!src1 || !src2) return [];
+    return countries.map(c => {
+      const dj1 = find(src1, c, "De Jure",  "TOTAL")?.pct_score;
+      const dj2 = find(src2, c, "De Jure",  "TOTAL")?.pct_score;
+      const df1 = find(src1, c, "De Facto", "TOTAL")?.pct_score;
+      const df2 = find(src2, c, "De Facto", "TOTAL")?.pct_score;
+      return {
+        country: c,
+        "DJ Δ": dj1 != null && dj2 != null ? Math.round((dj2 - dj1) * 1000) / 10 : null,
+        "DF Δ": df1 != null && df2 != null ? Math.round((df2 - df1) * 1000) / 10 : null,
+      };
+    });
+  }, [src1, src2, countries]);
+
+  const compareSectionData = useMemo(() => {
+    if (!src1 || !src2 || !ctry) return [];
+    return SECTIONS.map(s => {
+      const dj1 = find(src1, ctry, "De Jure",  s)?.pct_score;
+      const dj2 = find(src2, ctry, "De Jure",  s)?.pct_score;
+      const df1 = find(src1, ctry, "De Facto", s)?.pct_score;
+      const df2 = find(src2, ctry, "De Facto", s)?.pct_score;
+      return {
+        section: sl(s),
+        "DJ Δ": dj1 != null && dj2 != null ? Math.round((dj2 - dj1) * 1000) / 10 : null,
+        "DF Δ": df1 != null && df2 != null ? Math.round((df2 - df1) * 1000) / 10 : null,
+      };
+    });
+  }, [src1, src2, ctry]);
+
+  const stats = useMemo(() => {
+    if (!src1) return null;
+    const tots = src1.filter(r => r.section === "TOTAL");
+    const avg = dim => {
+      const rows = tots.filter(r => r.dimension === dim);
+      return rows.length ? rows.reduce((a, r) => a + r.pct_score, 0) / rows.length : 0;
+    };
+    const dj = avg("De Jure"), df = avg("De Facto");
+    return { n: countries.length, dj, df, gap: dj - df };
+  }, [src1, countries]);
+
+  const tabs = [
+    { id:"overview", icon:"ti-chart-bar",    label:"All countries" },
+    { id:"sections", icon:"ti-layout-list",  label:"Sections" },
+    ...(f2 ? [{ id:"compare", icon:"ti-arrows-diff", label:"Old vs new" }] : []),
+  ];
+
+  const loaded = !!f1;
+  const ovH = Math.max(countries.length * 44 + 60, 200);
+  const cpH = Math.max(countries.length * 44 + 60, 200);
+
+  return (
+    <div style={{padding:"0.75rem 0", fontFamily:"var(--font-sans)"}}>
+      <h2 className="sr-only">HRM De Jure / De Facto visualisation tool</h2>
+
+      <div style={{display:"flex", gap:"10px", marginBottom:"1.25rem"}}>
+        <UploadZone hint="File 1 — drop or click" file={f1} onFile={onF1} accent={C_DJ} />
+        <UploadZone hint="File 2 — comparison (optional)" file={f2} onFile={onF2} accent={C_DJ2} />
+      </div>
+
+      {!loaded && (
+        <div style={{textAlign:"center", padding:"3rem 0", color:"var(--color-text-secondary)", fontSize:"14px"}}>
+          <i className="ti ti-file-analytics" style={{fontSize:"32px", display:"block", marginBottom:"8px", opacity:0.4}} aria-hidden="true" />
+          Upload an <code>ALL_COUNTRIES_combined.xlsx</code> output file to begin.
+        </div>
+      )}
+
+      {loaded && (
+        <>
+          {stats && (
+            <div style={{display:"flex", gap:"8px", marginBottom:"1.25rem", flexWrap:"wrap"}}>
+              <StatCard label="countries" value={stats.n} />
+              <StatCard label="avg De Jure" value={`${(stats.dj*100).toFixed(1)}%`} color={C_DJ} />
+              <StatCard label="avg De Facto" value={`${(stats.df*100).toFixed(1)}%`} color={C_DF} />
+              <StatCard
+                label="avg DJ − DF"
+                value={`${stats.gap >= 0 ? "+" : ""}${(stats.gap*100).toFixed(1)} pp`}
+                color={Math.abs(stats.gap) < 0.02
+                  ? "var(--color-text-primary)"
+                  : stats.gap > 0 ? C_DJ : C_DF}
+              />
+            </div>
+          )}
+
+          <div style={{display:"flex", alignItems:"center",
+            borderBottom:"0.5px solid var(--color-border-tertiary)", marginBottom:"1rem"}}>
+            {tabs.map(t => (
+              <button key={t.id} onClick={() => setView(t.id)} style={{
+                display:"flex", alignItems:"center", gap:"5px",
+                padding:"7px 13px", fontSize:"13px", background:"transparent", border:"none",
+                fontWeight: view === t.id ? 500 : 400,
+                borderBottom: view === t.id
+                  ? "2px solid var(--color-text-primary)"
+                  : "2px solid transparent",
+                color: view === t.id
+                  ? "var(--color-text-primary)"
+                  : "var(--color-text-secondary)",
+                cursor:"pointer", marginBottom:"-0.5px",
+              }}>
+                <i className={`ti ${t.icon}`} style={{fontSize:"13px"}} aria-hidden="true" />
+                {t.label}
+              </button>
+            ))}
+            <label style={{display:"flex", alignItems:"center", gap:"5px",
+              marginLeft:"auto", fontSize:"11px", cursor:"pointer",
+              color:"var(--color-text-secondary)", padding:"7px 0", userSelect:"none"}}>
+              <input type="checkbox" checked={linked} onChange={e => setLinked(e.target.checked)} />
+              Linked pairs only
+            </label>
+          </div>
+
+          <div style={{display:"flex", gap:"14px", marginBottom:"1rem", flexWrap:"wrap"}}>
+            <Chip color={C_DJ}>De Jure{f2 ? " — file 1" : ""}</Chip>
+            <Chip color={C_DF}>De Facto{f2 ? " — file 1" : ""}</Chip>
+            {f2 && <>
+              <Chip color={C_DJ2}>De Jure — file 2</Chip>
+              <Chip color={C_DF2}>De Facto — file 2</Chip>
+            </>}
+          </div>
+
+          {view === "overview" && (
+            <div style={{width:"100%", height:`${ovH}px`}}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={overviewData} layout="vertical" barSize={11}
+                  margin={{top:4, right:44, left:4, bottom:4}}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false}
+                    stroke="var(--color-border-tertiary)" />
+                  <XAxis type="number" domain={[0,100]} tickFormatter={v=>`${v}%`}
+                    tick={{fontSize:11, fill:"var(--color-text-secondary)"}} />
+                  <YAxis type="category" dataKey="country" width={96}
+                    tick={{fontSize:11, fill:"var(--color-text-primary)"}} />
+                  <Tooltip content={<TTip />} />
+                  <Bar dataKey="DJ" name="De Jure"  fill={C_DJ} radius={[0,3,3,0]} />
+                  <Bar dataKey="DF" name="De Facto" fill={C_DF} radius={[0,3,3,0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+
+          {view === "sections" && (
+            <>
+              <div style={{marginBottom:"1rem", display:"flex", alignItems:"center", gap:"10px"}}>
+                <select value={ctry||""} onChange={e=>setCtry(e.target.value)}
+                  style={{fontSize:"13px", minWidth:"160px"}}>
+                  {countries.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+                {f2 && ctry && (() => {
+                  const dj1 = find(src1, ctry, "De Jure",  "TOTAL")?.pct_score;
+                  const dj2 = find(src2, ctry, "De Jure",  "TOTAL")?.pct_score;
+                  const df1 = find(src1, ctry, "De Facto", "TOTAL")?.pct_score;
+                  const df2 = find(src2, ctry, "De Facto", "TOTAL")?.pct_score;
+                  if (dj1 == null || dj2 == null) return null;
+                  const djD = Math.round((dj2 - dj1) * 1000) / 10;
+                  const dfD = Math.round((df2 - df1) * 1000) / 10;
+                  return (
+                    <span style={{fontSize:"11px", color:"var(--color-text-secondary)"}}>
+                      total DJ: {djD > 0 ? "+" : ""}{djD} pp &nbsp;·&nbsp;
+                      DF: {dfD > 0 ? "+" : ""}{dfD} pp
+                    </span>
+                  );
+                })()}
+              </div>
+
+              {!f2 ? (
+                <div style={{width:"100%", height:"360px"}}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={sectionData} layout="vertical" barSize={13}
+                      margin={{top:4, right:44, left:4, bottom:4}}>
+                      <CartesianGrid strokeDasharray="3 3" horizontal={false}
+                        stroke="var(--color-border-tertiary)" />
+                      <XAxis type="number" domain={[0,100]} tickFormatter={v=>`${v}%`}
+                        tick={{fontSize:11, fill:"var(--color-text-secondary)"}} />
+                      <YAxis type="category" dataKey="section" width={100}
+                        tick={{fontSize:11, fill:"var(--color-text-primary)"}} />
+                      <Tooltip content={<TTip />} />
+                      <Bar dataKey="DJ" name="De Jure"  fill={C_DJ} radius={[0,3,3,0]} />
+                      <Bar dataKey="DF" name="De Facto" fill={C_DF} radius={[0,3,3,0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:"12px"}}>
+                  <div>
+                    <p style={{margin:"0 0 8px", fontSize:"12px", color:"var(--color-text-secondary)"}}>
+                      DJ vs DF — {ctry} (file 1)
+                    </p>
+                    <div style={{width:"100%", height:"320px"}}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={sectionData} layout="vertical" barSize={11}
+                          margin={{top:4, right:32, left:4, bottom:4}}>
+                          <CartesianGrid strokeDasharray="3 3" horizontal={false}
+                            stroke="var(--color-border-tertiary)" />
+                          <XAxis type="number" domain={[0,100]} tickFormatter={v=>`${v}%`}
+                            tick={{fontSize:10, fill:"var(--color-text-secondary)"}} />
+                          <YAxis type="category" dataKey="section" width={92}
+                            tick={{fontSize:10, fill:"var(--color-text-primary)"}} />
+                          <Tooltip content={<TTip />} />
+                          <Bar dataKey="DJ" name="De Jure"  fill={C_DJ} radius={[0,3,3,0]} />
+                          <Bar dataKey="DF" name="De Facto" fill={C_DF} radius={[0,3,3,0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                  <div>
+                    <p style={{margin:"0 0 8px", fontSize:"12px", color:"var(--color-text-secondary)"}}>
+                      section delta — {ctry} (new − old)
+                    </p>
+                    <div style={{width:"100%", height:"320px"}}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={compareSectionData} layout="vertical" barSize={11}
+                          margin={{top:4, right:32, left:4, bottom:4}}>
+                          <CartesianGrid strokeDasharray="3 3" horizontal={false}
+                            stroke="var(--color-border-tertiary)" />
+                          <XAxis type="number" tickFormatter={v=>`${v>0?"+":""}${v}%`}
+                            tick={{fontSize:10, fill:"var(--color-text-secondary)"}} />
+                          <YAxis type="category" dataKey="section" width={92}
+                            tick={{fontSize:10, fill:"var(--color-text-primary)"}} />
+                          <ReferenceLine x={0} stroke="var(--color-border-primary)" />
+                          <Tooltip content={<TTip delta />} />
+                          <Bar dataKey="DJ Δ" name="De Jure Δ"  fill={C_DJ2} radius={[0,3,3,0]} />
+                          <Bar dataKey="DF Δ" name="De Facto Δ" fill={C_DF2} radius={[0,3,3,0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {view === "compare" && f2 && (
+            <>
+              <p style={{fontSize:"12px", color:"var(--color-text-secondary)", margin:"0 0 0.75rem"}}>
+                Percentage-point change (new − old). Bars at zero = no change.
+              </p>
+              <div style={{width:"100%", height:`${cpH}px`}}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={compareData} layout="vertical" barSize={11}
+                    margin={{top:4, right:44, left:4, bottom:4}}>
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false}
+                      stroke="var(--color-border-tertiary)" />
+                    <XAxis type="number" tickFormatter={v=>`${v>0?"+":""}${v}%`}
+                      tick={{fontSize:11, fill:"var(--color-text-secondary)"}} />
+                    <YAxis type="category" dataKey="country" width={96}
+                      tick={{fontSize:11, fill:"var(--color-text-primary)"}} />
+                    <ReferenceLine x={0} stroke="var(--color-border-primary)" strokeWidth={1} />
+                    <Tooltip content={<TTip delta />} />
+                    <Bar dataKey="DJ Δ" name="De Jure Δ"  fill={C_DJ2} radius={[0,3,3,0]} />
+                    <Bar dataKey="DF Δ" name="De Facto Δ" fill={C_DF2} radius={[0,3,3,0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
